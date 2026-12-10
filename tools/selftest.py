@@ -183,6 +183,12 @@ def test_data(fixture: dict | None = None) -> None:
     extra = [["vision", "--all"], ["calibrate", "signals"], ["calibrate", "games"], ["calibrate", "score"]]
     if s["source"] != "lcu":
         extra.append(["vision", gid])
+    # `calibrate lanes` só lê ranqueadas Match-V5 com timeline até os 15: sem nenhuma em cache, pula.
+    from calibrate import lane_samples
+    if lane_samples()[1] > 0:
+        extra.append(["calibrate", "lanes"])
+    else:
+        print("  (pulado) nenhuma ranqueada da API com timeline em cache: `lol calibrate lanes` não testado")
     if (DATA / "winprob" / "model.json").exists():
         extra += [["winprob", "curve", gid], ["winprob", "state", gid, "10:00"]]
     else:
