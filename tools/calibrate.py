@@ -11,6 +11,9 @@ aparece. Saída TSV no stdout (cabeçalho; --no-header; --json = JSON Lines); me
                                          seguintes; (2) equivalência na chance de vitória (regressão logística)
   python tools/calibrate.py score        distribuição do placar da janela e cortes GOOD/BAD candidatos
   python tools/calibrate.py thresholds   limiares alternativos de cada sinal (vida, bolso, distância do jungle...)
+  python tools/calibrate.py lanes        cortes da fase de rotas por rota (lobby-companion): |ouro aos 15 − oponente|,
+                                         |CS aos 10 − oponente| e mortes antes dos 15, n/mediana/quarto de cima (p75)
+                                         dos 10 jogadores de cada ranqueada (420/440) Match-V5 em cache
   python tools/calibrate.py all [--write]  roda tudo, imprime os valores escolhidos; --write grava data/calibration.json
                                          (que tools/decisions.py lê por cima dos padrões)
 
@@ -28,7 +31,7 @@ import sys
 from collections import defaultdict
 from datetime import date
 
-from common import save_json, resolve_player
+from common import MATCHES, load_json, save_json, resolve_player
 import decisions as D
 from summarize import cached_ids, get_summary
 
@@ -504,10 +507,89 @@ def threshold_table(rows: list, P: dict) -> list[dict]:
     return out
 
 
+# ----------------------------------------------------------------------------- fase de rotas por rota
+LANE_ROLES = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
+LANE_QUEUES = (420, 440)
+
+
+def quantile(v: list[float], q: float) -> float | None:
+    """Quantil com interpolação linear (o mesmo do `statistics.quantiles(method="inclusive")`)."""
+    if not v:
+        return None
+    s = sorted(v)
+    i = (len(s) - 1) * q
+    lo = int(math.floor(i))
+    hi = min(lo + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (i - lo)
+
+
+def share(v: list[float], cut: float) -> float:
+    """Fração com valor ≥ `cut` (a regra do app: a diferença ou as mortes "já contam" a partir do corte)."""
+    return sum(x >= cut for x in v) / len(v) if v else 0.0
+
+
+def lane_samples() -> tuple[dict, int]:
+    """Por rota: |ouro aos 15 − oponente| e |CS aos 10 − oponente| (um por par de oponentes diretos) e as mortes
+    antes dos 15 (uma por jogador), das ranqueadas Match-V5 em cache com timeline até os 15 (sem remake)."""
+    out = {r: {"gold15": [], "cs10": [], "deaths15": []} for r in LANE_ROLES}
+    games = 0
+    for d in sorted(MATCHES.iterdir()) if MATCHES.exists() else []:
+        mf, tf = d / "match_v5.json", d / "timeline_v5.json"
+        if not (mf.exists() and tf.exists()):
+            continue
+        info, frames = load_json(mf)["info"], load_json(tf)["info"]["frames"]
+        parts = info.get("participants") or []
+        if (info.get("queueId") not in LANE_QUEUES or len(parts) != 10 or len(frames) <= 15
+                or any(p.get("gameEndedInEarlySurrender") for p in parts)):
+            continue
+        games += 1
+        by = {}
+        for p in parts:
+            by.setdefault(p.get("teamPosition") or "", []).append(p)
+        f10, f15 = frames[10]["participantFrames"], frames[15]["participantFrames"]
+        deaths: dict[int, int] = defaultdict(int)
+        for f in frames:
+            for e in f.get("events", []):
+                if e.get("type") == "CHAMPION_KILL" and e.get("timestamp", 0) < 15 * 60000:
+                    deaths[e.get("victimId")] += 1
+        for role in LANE_ROLES:
+            pair = by.get(role) or []
+            for p in pair:
+                out[role]["deaths15"].append(deaths[p["participantId"]])
+            if len(pair) != 2 or pair[0]["teamId"] == pair[1]["teamId"]:
+                continue
+            a, b = (str(p["participantId"]) for p in pair)
+            cs = lambda fr, k: fr[k].get("minionsKilled", 0) + fr[k].get("jungleMinionsKilled", 0)
+            out[role]["gold15"].append(abs(f15[a].get("totalGold", 0) - f15[b].get("totalGold", 0)))
+            out[role]["cs10"].append(abs(cs(f10, a) - cs(f10, b)))
+    return out, games
+
+
+def lane_table() -> list[dict]:
+    samples, games = lane_samples()
+    log(f"{games} ranqueadas (420/440) Match-V5 com timeline até os 15")
+    rows = []
+    for role in LANE_ROLES:
+        for key, label in (("gold15", "|ouro aos 15 − oponente|"), ("cs10", "|CS aos 10 − oponente|"),
+                           ("deaths15", "mortes antes dos 15")):
+            v = samples[role][key]
+            p75 = quantile(v, 0.75)
+            if key == "deaths15":
+                # Contagem pequena: "≥ p75" marcaria ~40%. O corte é o inteiro k cujo "≥ k" fica mais perto do
+                # quarto de cima.
+                cut = min(range(1, 11), key=lambda k: abs(share(v, k) - 0.25)) if v else None
+            else:
+                cut = rnd(p75)
+            rows.append({"rota": role, "medida": key, "descricao": label, "n": len(v),
+                         "mediana": rnd(quantile(v, 0.5), 1), "p75": rnd(p75, 1), "corte": cut,
+                         "acimaDoCorte": rnd(share(v, cut), 2) if cut is not None else None, "partidas": games})
+    return rows
+
+
 # ----------------------------------------------------------------------------- comandos
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("signals", "games", "epics", "score", "thresholds", "all"))
+    ap.add_argument("cmd", choices=("signals", "games", "epics", "score", "thresholds", "lanes", "all"))
     ap.add_argument("-p", "--player", default="me")
     ap.add_argument("--role", help="só partidas em que o jogador jogou nesta role (ex.: JUNGLE)")
     ap.add_argument("--each", action="store_true", help="games: uma linha por partida")
@@ -517,6 +599,14 @@ def main() -> None:
     ap.add_argument("--no-header", action="store_true")
     a = ap.parse_args()
     out = Out(a)
+    if a.cmd == "lanes":
+        # Todos os jogadores de cada partida (não só -p): a régua é a do jogo, não a sua.
+        rows = lane_table()
+        if not rows[0]["partidas"]:
+            raise SystemExit("Nenhuma ranqueada (420/440) Match-V5 com timeline até os 15 no cache.")
+        for r in rows:
+            out.row(r)
+        return
     games = load_games(a.player, a.role)
     if not games:
         raise SystemExit("Nenhuma partida de Summoner's Rift (> 10 min) com esse jogador no cache.")

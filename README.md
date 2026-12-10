@@ -59,6 +59,7 @@ Modelos e calibração (precisam de partidas em cache; o crawl usa a Riot API):
 
 ```bash
 ./lol calibrate all --write             # recalibra sinais, pesos dos objetivos e cortes boa/ruim
+./lol calibrate lanes                   # cortes da fase de rotas por rota (análise do lobby-companion)
 ./lol winprob crawl --max 1000          # baixa ranqueadas do mesmo elo (só features, sem nomes) para data/winprob/
 ./lol winprob train                     # treina o modelo de chance de vitória
 ./lol winprob nightly --log data/winprob/nightly.log   # rotina noturna: suas partidas + crawl + padrões + retreino (volta ao modelo anterior se piorar)

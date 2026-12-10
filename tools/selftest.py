@@ -180,7 +180,7 @@ def test_data(fixture: dict | None = None) -> None:
               + (f" ({r.stderr.strip().splitlines()[-1]})" if r.returncode else ""))
     # ferramentas de várias partidas: visão, calibração, chance de vitória (só se houver modelo treinado)
     from common import DATA
-    extra = [["vision", "--all"], ["calibrate", "signals"], ["calibrate", "games"], ["calibrate", "score"]]
+    extra = [["vision", "--all"], ["calibrate", "signals"], ["calibrate", "games"], ["calibrate", "score"], ["calibrate", "lanes"]]
     if s["source"] != "lcu":
         extra.append(["vision", gid])
     if (DATA / "winprob" / "model.json").exists():
