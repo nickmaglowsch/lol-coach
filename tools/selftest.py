@@ -180,9 +180,14 @@ def test_data(fixture: dict | None = None) -> None:
               + (f" ({r.stderr.strip().splitlines()[-1]})" if r.returncode else ""))
     # ferramentas de várias partidas: visão, calibração, chance de vitória (só se houver modelo treinado)
     from common import DATA
-    extra = [["vision", "--all"], ["calibrate", "signals"], ["calibrate", "games"], ["calibrate", "score"], ["calibrate", "lanes"]]
+    extra = [["vision", "--all"], ["calibrate", "signals"], ["calibrate", "games"], ["calibrate", "score"]]
     if s["source"] != "lcu":
         extra.append(["vision", gid])
+    # `calibrate lanes` só lê partidas Match-V5 (ranqueadas com timeline da API): cache só do LCU pula.
+    if any(g.get("source") != "lcu" for g in games):
+        extra.append(["calibrate", "lanes"])
+    else:
+        print("  (pulado) só partidas do LCU em cache: `lol calibrate lanes` não testado")
     if (DATA / "winprob" / "model.json").exists():
         extra += [["winprob", "curve", gid], ["winprob", "state", gid, "10:00"]]
     else:
